@@ -1,0 +1,116 @@
+# Sostenitur
+
+Sostenitur は Ubuntu で動作する Python 製の Discord アシスタントである.\
+Bot にダイレクトメッセージ（DM）を送ると, Codex が同じ DM に返信する.\
+「会議ノートから宿題を探して」「それを Tasks.md にまとめて」のように, 会話を通じて Obsidian のノートを参照・更新できる.
+
+## システム構成
+
+```mermaid
+flowchart TB
+    user["許可された利用者"] <-->|メッセージと返信| dm["Discord の DM"]
+
+    subgraph ubuntu["Ubuntu ホスト"]
+        manager["systemd（システムマネージャー）"]
+        unit["sostenitur@.service（起動設定）"] -.->|読み込む設定| manager
+        subgraph python["サービスのメインプロセス（.venv/bin/python src/bot.py）"]
+            bot["src/bot.py<br/>DM の受信・送信と利用者 ID の確認"]
+            core["src/assistant_core.py<br/>通常の発言と /clear・/compact の振り分け"]
+            bot -->|Assistant.reply を呼び出す| core
+        end
+        manager -->|指定した一般ユーザーで起動・監督| python
+        codex["codex app-server（Python の子プロセス）<br/>一時スレッドで会話を継続"]
+        vault[("Obsidian Vault<br/>Markdown ノート")]
+        core <-->|標準入出力で JSON-RPC| codex
+        codex <-->|ノートの検索・作成・更新| vault
+    end
+
+    dm <-->|discord.py| bot
+    codex <-->|推論リクエストと応答| model["モデル提供サービス"]
+```
+
+## DM の会話コマンド
+
+各コマンドは単独の DM として送信する.
+
+- `/clear` は現在の会話を終了する.\
+  次の DM から新しい会話が始まる.\
+  Discord 上のメッセージや Vault のノートはそのまま残る.
+- `/compact` は Codex で現在の会話の文脈を圧縮する.\
+  完了の返信が届いたら, 同じ会話を続けられる.
+
+## Ubuntu でのセットアップ
+
+1. サービス実行ユーザーに uv と認証済みの Codex CLI を用意する.\
+   このユーザーで `uv --version` と `codex login status` を実行し, uv のバージョンと Codex の認証状態を確認する.\
+   Bot が参照するノートの内容は Codex に送信される.
+2. Bot を自分の Discord サーバーに追加する.\
+   Bot のプロフィールから「メッセージ」を選ぶと, 1対1の DM を開ける.
+3. リポジトリを `/opt/sostenitur` に配置する.\
+   サービス実行ユーザーで設定ファイルを用意する.
+
+```bash
+cd /opt/sostenitur
+cp -n .env.example .env
+chmod 600 .env
+```
+
+4. `.env` を編集する.
+
+| 項目 | 設定値 |
+| --- | --- |
+| DISCORD_BOT_TOKEN | Developer Portal で発行した Bot トークン |
+| DISCORD_USER_ID | Vault への依頼を許可する本人の Discord ユーザー ID（開発者モードで対象ユーザーを右クリックして取得） |
+| OBSIDIAN_VAULT | Ubuntu 上にある既存 Vault の絶対パス（空白を含む場合は二重引用符で囲む） |
+| CODEX_BIN | 実行ユーザーが `command -v codex` で確認した実行ファイルの絶対パス |
+
+5. 旧ユーザーサービスから移行する場合は, Bot の二重起動を防ぐため, 旧サービスの実行ユーザーで `systemctl --user disable --now sostenitur.service` を実行する.
+6. Codex を認証した一般ユーザーで `/opt/sostenitur/scripts/setup.sh` を実行する.\
+   スクリプトは実行ユーザーの権限で `uv sync` を実行し, Bot が使う `.venv` に依存関係を同期する.\
+   スクリプトは sudo でユニットを登録し, 初回バックアップの成功後に日次タイマーと Bot を有効化して起動する.\
+   Codex CLI を nvm などで提供する場合は, 実行前に `node` を含むディレクトリを Bot のユニットの `Environment=PATH=...` に設定する.
+
+```bash
+/opt/sostenitur/scripts/setup.sh
+sudo journalctl -u "sostenitur@$(id -un).service" -f
+```
+
+Bot は OS 起動時に自動起動し, ログアウト後も稼働する.\
+`.env` の変更後は `sudo systemctl restart "sostenitur@$(id -un).service"` で変更を反映する.\
+Bot は `DISCORD_USER_ID` で指定した利用者との1対1の DM にだけ応答する.\
+最初の通常の DM で `codex app-server` に一時スレッドを作り, 以後は新しい DM の本文だけを同じスレッドに渡す.\
+Bot を再起動すると新しい会話が始まる.
+
+## Obsidian Vault のバックアップ
+
+セットアップ時に初回のバックアップを作成し, 以後は毎日ホストの現地時刻の 0 時に実行する.\
+予定時刻にホストが停止していた場合は, 次回起動時に1回実行する.\
+`OBSIDIAN_VAULT` で指定したディレクトリ全体を対象とし, 添付ファイルと `.obsidian` の設定も保存する.\
+保存先は `/var/lib/vault-backup/<実行ユーザー>/vault-backup-YYYY-MM-DD.tar.gz` である.\
+同じ日の再実行では完成済みのアーカイブを再利用し, 直近7世代を保持する.
+
+次回の予定と直近の実行結果は次のコマンドで確認する.
+
+```bash
+systemctl list-timers "vault-backup@$(id -un).timer"
+sudo journalctl -u "vault-backup@$(id -un).service" -n 20
+```
+
+### Vault の復元
+
+復元はサーバー上で行う管理操作であり, Discord の DM からは指示できない.\
+復元すると, `/opt/sostenitur/.env` の `OBSIDIAN_VAULT` が指す既存の Vault 全体が指定日の内容に置き換わる.
+
+1. 対象の Vault を Obsidian で閉じ, 同期を一時停止する.
+2. サービス実行ユーザーで Ubuntu サーバーに SSH ログインする.
+3. サーバー上で保存済みの日付を確認し, 復元する日付を指定して次のスクリプトを実行する.
+
+```bash
+ls "/var/lib/vault-backup/$(id -un)/"
+/opt/sostenitur/scripts/restore.sh 2026-12-07
+```
+
+別の場所に保管したアーカイブを使う場合は, 日付の代わりにそのファイルのパスを指定する.\
+スクリプトは Vault の親ディレクトリにバックアップを展開するため, 実行ユーザーにはそのディレクトリへの書き込み権限が必要である.\
+Bot が稼働中の場合は入れ替え時に停止し, 入れ替え後に起動する.\
+バックアップ後に追加したノートは, 完了時に表示される復元前の Vault の退避先に残る.

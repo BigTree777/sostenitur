@@ -1,0 +1,12 @@
+[Unit]
+Description=Back up the Sostenitur Obsidian Vault for %i
+
+[Service]
+Type=oneshot
+User=%i
+EnvironmentFile=/opt/sostenitur/.env
+UnsetEnvironment=DISCORD_BOT_TOKEN
+StateDirectory=vault-backup/%i
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/sostenitur/src/vault-backup.py

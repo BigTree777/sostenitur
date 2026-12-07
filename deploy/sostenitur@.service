@@ -1,0 +1,17 @@
+[Unit]
+Description=Sostenitur Discord assistant for %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=%i
+WorkingDirectory=/opt/sostenitur
+EnvironmentFile=/opt/sostenitur/.env
+ExecStart=/opt/sostenitur/.venv/bin/python src/bot.py
+UMask=0077
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

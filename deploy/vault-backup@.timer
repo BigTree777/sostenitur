@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily Sostenitur Obsidian Vault backup for %i
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
