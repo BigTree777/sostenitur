@@ -1,5 +1,6 @@
 .codex/
 .env
+/memo.md
 /config/codex_instructions.txt
 .venv/
 __pycache__/
