@@ -42,9 +42,21 @@ flowchart TB
 Codex の初期指示は各利用者が `config/codex_instructions.txt` に UTF-8 で記述する.\
 Bot は新しい会話を始めるたびに読み込むため, 編集後は DM で `/clear` を送ると次の会話から反映される.
 
+## リマインダー
+
+許可された利用者との DM で単発のリマインダーを登録できる.
+
+- **登録**　「明日の朝9時に会議ノートを見直すようリマインドして」と送る. Bot は予約を SQLite に保存し, 予定日時と内容を返信する.
+- **一覧**　「予約中のリマインダーを見せて」と送る. `/reminders` を単独で送ると, Codex を介さず未通知の予約を ID 付きで日時順に表示する.
+- **削除**　登録時や一覧に表示された ID が `#12` の場合, 「予約 #12 を削除して」または `/reminders delete 12` と送る. 削除するとその予約の通知は届かない. すでに送信を開始した予約は「送信中」と表示する.
+- **通知**　予定時刻に同じ DM に内容が届く. Bot が停止中に期限を迎えた予約は復帰後に送信する. 予定から1分以上経過した通知には「遅延通知」と表示する.
+
+日時の基準は日本時間で, `REMINDER_TIMEZONE` で変更できる. systemd での保存先は `/var/lib/sostenitur/<実行ユーザー>/reminders.sqlite3` である.
+予約は `/clear` やサービスの再起動後も引き継がれる.
+
 ## Ubuntu でのセットアップ
 
-1. サービス実行ユーザーに uv と認証済みの Codex CLI を用意する.\
+1. サービス実行ユーザーに uv と認証済みの Codex CLI を用意する. リマインダーには App Server の `dynamicTools` に対応するバージョンを使用する（0.162.1 でスレッド作成を確認）.\
    このユーザーで `uv --version` と `codex login status` を実行し, uv のバージョンと Codex の認証状態を確認する.\
    Bot が参照するノートの内容は Codex に送信される.
 2. Bot を自分の Discord サーバーに追加する.\
@@ -67,6 +79,7 @@ cp -n config/codex_instructions.txt.example config/codex_instructions.txt
 | DISCORD_USER_ID | Vault への依頼を許可する本人の Discord ユーザー ID（開発者モードで対象ユーザーを右クリックして取得） |
 | OBSIDIAN_VAULT | Ubuntu 上にある既存 Vault の絶対パス（空白を含む場合は二重引用符で囲む） |
 | CODEX_BIN | 実行ユーザーが `command -v codex` で確認した実行ファイルの絶対パス |
+| REMINDER_TIMEZONE | リマインダーの日時を解釈・表示するタイムゾーン（省略時は `Asia/Tokyo`） |
 
 5. 旧ユーザーサービスから移行する場合は, Bot の二重起動を防ぐため, 旧サービスの実行ユーザーで `systemctl --user disable --now sostenitur.service` を実行する.
 6. Codex を認証した一般ユーザーで `/opt/sostenitur/scripts/setup.sh` を実行する.\
@@ -82,7 +95,7 @@ sudo journalctl -u "sostenitur@$(id -un).service" -f
 Bot は OS 起動時に自動起動し, ログアウト後も稼働する.\
 `.env` の変更後は `sudo systemctl restart "sostenitur@$(id -un).service"` で変更を反映する.\
 Bot は `DISCORD_USER_ID` で指定した利用者との1対1の DM にだけ応答する.\
-最初の通常の DM で `codex app-server` に一時スレッドを作り, 以後は新しい DM の本文だけを同じスレッドに渡す.\
+最初の通常の DM で `codex app-server` に一時スレッドを作り, 以後は新しい DM の本文と受信日時を同じスレッドに渡す.\
 Bot を再起動すると新しい会話が始まる.
 
 ## Obsidian Vault のバックアップ
@@ -118,6 +131,16 @@ ls "/var/lib/vault-backup/$(id -un)/"
 スクリプトは Vault の親ディレクトリにバックアップを展開するため, 実行ユーザーにはそのディレクトリへの書き込み権限が必要である.\
 Bot が稼働中の場合は入れ替え時に停止し, 入れ替え後に起動する.\
 バックアップ後に追加したノートは, 完了時に表示される復元前の Vault の退避先に残る.
+
+## テスト
+
+Python 3.10 以上で, リポジトリのルートから次のコマンドを実行する.
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+リマインダーのテストは一時的な SQLite データベースと模擬の通知先を使い, 予約の登録・一覧表示・削除, 不正な入力の拒否, 再起動後の予約の保持と送信失敗後の再試行を確認する.
 
 ## ライセンス
 

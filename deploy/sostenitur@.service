@@ -6,6 +6,8 @@ After=network-online.target
 [Service]
 Type=simple
 User=%i
+StateDirectory=sostenitur/%i
+StateDirectoryMode=0700
 WorkingDirectory=/opt/sostenitur
 EnvironmentFile=/opt/sostenitur/.env
 ExecStart=/opt/sostenitur/.venv/bin/python src/bot.py

@@ -2,10 +2,14 @@
 
 import asyncio
 import json
+import logging
 import os
+import sqlite3
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 
+from reminders import REMINDER_TOOLS
 
 CODEX_INSTRUCTIONS_PATH = Path(__file__).resolve().parents[1] / "config" / "codex_instructions.txt"
 
@@ -21,7 +25,7 @@ class RequestRejected(RuntimeError):
 class Assistant:
     """1対1の DM に対応する Codex 子プロセスと一時スレッドを管理する."""
 
-    def __init__(self, vault, executable):
+    def __init__(self, vault, executable, reminders=None):
         """作業先の Vault と Codex の実行ファイルを設定する.
 
         Vault のパスはここで検証し, 子プロセスは最初の通常メッセージで起動する.
@@ -30,6 +34,8 @@ class Assistant:
         if not self.vault.is_dir():
             raise ValueError("OBSIDIAN_VAULT にディレクトリを指定してください")
         self.executable = executable
+        self.reminders = reminders
+        self.message_id = None
         self.process = None
         self.thread_id = None
         self.request_id = 0
@@ -42,7 +48,7 @@ class Assistant:
     async def _receive(self):
         """Codex から次の RPC 応答またはイベント通知を読み取る.
 
-        サーバーからクライアントへのメソッド呼び出しには未対応エラーを返し, 受信を続ける.
+        会話中のリマインダーツールの呼び出しにはここで応答する.
         """
         while True:
             line = await self.process.stdout.readline()
@@ -51,9 +57,41 @@ class Assistant:
             message = json.loads(line)
             if "method" not in message or "id" not in message:
                 return message
+            if message["method"] == "item/tool/call" and self.reminders is not None:
+                result = self._reminder_call(message["params"])
+                await self._send({"id": message["id"], "result": result})
+                continue
             await self._send({"id": message["id"], "error": {
                 "code": -32601, "message": "Unsupported client method",
             }})
+
+    def _reminder_call(self, params):
+        """処理中の DM と同じスレッドから、予約の登録・一覧表示・削除を受け付ける。
+
+        Codex に返す辞書の success で成否を示し、contentItems に結果または失敗理由を入れる。
+        """
+        success = False
+        try:
+            if self.message_id is None or params["threadId"] != self.thread_id:
+                raise ValueError("この会話ではリマインダーを操作できません。")
+            if params["tool"] == "list_reminders":
+                text = self.reminders.listing()
+            elif params["tool"] == "delete_reminder":
+                text = self.reminders.delete(params["arguments"]["reminder_id"])
+            elif params["tool"] == "schedule_reminder":
+                args = params["arguments"]
+                text = self.reminders.schedule(self.message_id, args["due_at"], args["text"])
+            else:
+                raise ValueError("未対応のリマインダー操作です。")
+            success = True
+        except (KeyError, TypeError):
+            text = "リマインダー操作に必要な引数を確認してください。"
+        except ValueError as exc:
+            text = str(exc)
+        except sqlite3.Error:
+            logging.exception("Reminder database operation failed")
+            text = "リマインダーの保存先にアクセスできませんでした。"
+        return {"success": success, "contentItems": [{"type": "inputText", "text": text}]}
 
     async def _request(self, method, params, early_events=None):
         """RPC 要求を送り, 同じ要求 ID の応答から結果を返す.
@@ -83,16 +121,23 @@ class Assistant:
         )
         await self._request("initialize", {
             "clientInfo": {"name": "sostenitur", "version": "0.1.0"},
+            "capabilities": {"experimentalApi": self.reminders is not None},
         })
         await self._send({"method": "initialized", "params": {}})
 
     async def _start_thread(self):
-        """Vault 操作用の指示を設定し, 作成した一時スレッドの ID を保持する."""
+        """初期指示をファイルから読み、一時スレッドを作成してその ID を保持する。
+
+        リマインダーが有効な場合は、予約の登録・一覧取得・削除ツールもこのスレッドに登録する。
+        """
         instructions = CODEX_INSTRUCTIONS_PATH.read_text(encoding="utf-8").removesuffix("\n")
-        result = await self._request("thread/start", {
+        params = {
             "cwd": str(self.vault), "sandbox": "workspace-write", "approvalPolicy": "never",
             "developerInstructions": instructions, "ephemeral": True,
-        })
+        }
+        if self.reminders is not None:
+            params["dynamicTools"] = REMINDER_TOOLS
+        result = await self._request("thread/start", params)
         thread = result["thread"]
         if not thread.get("ephemeral"):
             raise RuntimeError("Codex did not create an ephemeral thread")
@@ -158,10 +203,12 @@ class Assistant:
                     return "会話の文脈を圧縮しました。このまま続きを話せます。"
                 return "会話の圧縮を完了できませんでした。"
 
-    async def reply(self, question):
+    async def reply(self, question, message_id=None, received_at=None):
         """DM の本文を受け取り, Discord に返信するテキストを返す.
 
         単独の /clear と /compact は会話コマンドとして扱い, その他の本文は Codex に渡す.
+        リマインダーが有効な場合、「明日」などの基準として DM の受信日時を本文に添える。
+        message_id はこの依頼の処理中だけ保持し、予約を元の DM と対応付ける。
         通信が途切れたり制限時間を超えたりした場合は接続を閉じる.
         """
         command = question.strip()
@@ -170,6 +217,11 @@ class Assistant:
                 return await asyncio.wait_for(self._clear(), timeout=30)
             if command == "/compact":
                 return await asyncio.wait_for(self._compact(), timeout=300)
+            if self.reminders is not None:
+                self.message_id = message_id
+                received_at = received_at or datetime.now(self.reminders.timezone)
+                local = received_at.astimezone(self.reminders.timezone)
+                question = f"DM 受信日時: {local.isoformat(timespec='seconds')} ({self.reminders.timezone})\n{question}"
             return await asyncio.wait_for(self._turn(question), timeout=300)
         except TurnFailed:
             raise
@@ -183,6 +235,8 @@ class Assistant:
             if command == "/compact":
                 return "圧縮の完了を確認できず、接続を終了しました。次のメッセージから新しい会話を始めます。"
             raise
+        finally:
+            self.message_id = None
 
     async def close(self):
         """スレッド ID を破棄し, 標準入力を閉じて子プロセスの終了を待つ.
