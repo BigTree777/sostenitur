@@ -12,6 +12,13 @@ from pathlib import Path
 from reminders import REMINDER_TOOLS
 
 CODEX_INSTRUCTIONS_PATH = Path(__file__).resolve().parents[1] / "config" / "codex_instructions.txt"
+COMMAND_HELP = """DM で使えるコマンド
+`/help` — この一覧を表示する
+`/model` — 現在の会話のモデルを確認する
+`/clear` — 現在の会話を終了し、次のメッセージから新しく始める
+`/compact` — 会話の文脈を圧縮して続きを話す
+`/reminders` — 予約中のリマインダーを ID 付きで表示する
+`/reminders delete <ID>` — 指定した予約を削除する（例: `/reminders delete 12`）"""
 
 
 class TurnFailed(RuntimeError):
@@ -275,12 +282,14 @@ class Assistant:
     async def reply(self, question, message_id=None, received_at=None):
         """DM の本文を受け取り, Discord に返信するテキストを返す.
 
-        単独の /model、/clear、/compact は会話コマンドとして扱い, その他の本文は Codex に渡す.
+        単独の /help、/model、/clear、/compact は会話コマンドとして扱い, その他の本文は Codex に渡す.
         リマインダーが有効な場合、「明日」などの基準として DM の受信日時を本文に添える。
         message_id はこの依頼の処理中だけ保持し、予約を元の DM と対応付ける。
         通信が途切れたり制限時間を超えたりした場合は接続を閉じる.
         """
         command = question.strip()
+        if command == "/help":
+            return COMMAND_HELP
         try:
             if command == "/model":
                 await asyncio.wait_for(self._ensure_thread(), timeout=30)

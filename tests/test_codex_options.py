@@ -12,6 +12,15 @@ from assistant_core import Assistant, TurnFailed, error_reason, turn_options
 class CodexTests(unittest.IsolatedAsyncioTestCase):
     """App Server への要求と応答を外部接続なしで検証する。"""
 
+    async def test_help_command(self):
+        """最初の DM でも Codex を起動せず、削除を含む全コマンドの使い方を表示する。"""
+        assistant = Assistant(".", "codex")
+        assistant._start = AsyncMock()
+        help_text = await assistant.reply(" /help\n")
+        for command in ("/help", "/model", "/clear", "/compact", "/reminders", "/reminders delete <ID>"):
+            self.assertIn(f"`{command}`", help_text)
+        assistant._start.assert_not_awaited()
+
     def test_options(self):
         """空欄は省略し、各設定を単独で指定できる。"""
         self.assertEqual(turn_options({"CODEX_MODEL": " ", "CODEX_FAST_MODE": ""}), {})
