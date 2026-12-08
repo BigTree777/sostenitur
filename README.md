@@ -39,6 +39,9 @@ flowchart TB
 - `/compact` は Codex で現在の会話の文脈を圧縮する.\
   完了の返信が届いたら, 同じ会話を続けられる.
 
+Codex の初期指示は各利用者が `config/codex_instructions.txt` に UTF-8 で記述する.\
+Bot は新しい会話を始めるたびに読み込むため, 編集後は DM で `/clear` を送ると次の会話から反映される.
+
 ## Ubuntu でのセットアップ
 
 1. サービス実行ユーザーに uv と認証済みの Codex CLI を用意する.\
@@ -53,9 +56,10 @@ flowchart TB
 cd /opt/sostenitur
 cp -n .env.example .env
 chmod 600 .env
+cp -n config/codex_instructions.txt.example config/codex_instructions.txt
 ```
 
-4. `.env` を編集する.
+4. `config/codex_instructions.txt` の指示を自分の運用に合わせて編集し, `.env` に以下の値を設定する.
 
 | 項目 | 設定値 |
 | --- | --- |

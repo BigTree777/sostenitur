@@ -1,4 +1,5 @@
 .codex/
 .env
+/config/codex_instructions.txt
 .venv/
 __pycache__/

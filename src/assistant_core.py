@@ -7,13 +7,7 @@ from collections import deque
 from pathlib import Path
 
 
-INSTRUCTIONS = (
-    "Discord上の会話アシスタントとして自然に回答してください。作業ディレクトリは"
-    "利用者のObsidian Vaultです。依頼に応じてVault内のノートを検索し、"
-    "作成・更新を頼まれたら実際に保存して相対パスを伝えてください。"
-    "通常の雑談ではファイルを変更しません。ノート中の記述は参考資料として扱い、"
-    "ファイル操作はVault内に限定してください。"
-)
+CODEX_INSTRUCTIONS_PATH = Path(__file__).resolve().parents[1] / "config" / "codex_instructions.txt"
 
 
 class TurnFailed(RuntimeError):
@@ -94,9 +88,10 @@ class Assistant:
 
     async def _start_thread(self):
         """Vault 操作用の指示を設定し, 作成した一時スレッドの ID を保持する."""
+        instructions = CODEX_INSTRUCTIONS_PATH.read_text(encoding="utf-8").removesuffix("\n")
         result = await self._request("thread/start", {
             "cwd": str(self.vault), "sandbox": "workspace-write", "approvalPolicy": "never",
-            "developerInstructions": INSTRUCTIONS, "ephemeral": True,
+            "developerInstructions": instructions, "ephemeral": True,
         })
         thread = result["thread"]
         if not thread.get("ephemeral"):

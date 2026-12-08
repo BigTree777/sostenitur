@@ -12,6 +12,10 @@ if [[ ! -r .env ]]; then
     echo "README の手順に従って .env を用意すること." >&2
     exit 1
 fi
+if [[ ! -f config/codex_instructions.txt || ! -r config/codex_instructions.txt ]]; then
+    echo "README の手順に従って, 読み取り可能な config/codex_instructions.txt を用意すること." >&2
+    exit 1
+fi
 
 # systemd の ExecStart が使う /opt/sostenitur/.venv に依存関係を同期する.
 uv sync
