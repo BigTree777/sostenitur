@@ -22,6 +22,59 @@ class RequestRejected(RuntimeError):
     """Codex App Server が RPC 要求にエラーを返したことを示す."""
 
 
+def turn_options(env):
+    """明示された環境設定だけを turn/start 用のパラメータに変換する。"""
+    options = {}
+    for key, field in (("CODEX_MODEL", "model"), ("CODEX_REASONING_EFFORT", "effort")):
+        value = env.get(key, "").strip()
+        if value:
+            options[field] = value
+    fast = env.get("CODEX_FAST_MODE", "").strip().lower()
+    if fast:
+        if fast not in ("true", "false"):
+            raise ValueError("CODEX_FAST_MODE は true、false、または空欄で指定してください。")
+        options["serviceTier"] = "fast" if fast == "true" else "default"
+    return options
+
+
+def error_reason(error):
+    """App Server のエラー種別を日本語に変換し、応答本文や認証情報は DM に含めない。"""
+    if not isinstance(error, dict):
+        return None
+    info = error.get("codexErrorInfo")
+    messages = {
+        "usageLimitExceeded": "Codex の利用上限に達しました。",
+        "sessionBudgetExceeded": "このセッションの利用予算に達しました。",
+        "rateLimitExceeded": "Codex のリクエスト頻度制限に達しました。",
+        "unauthorized": "Codex の認証に失敗しました。サービス実行ユーザーの認証状態を確認してください。",
+        "contextWindowExceeded": "会話がモデルのコンテキスト上限に達しました。",
+        "serverOverloaded": "Codex のサーバーが混雑しています。",
+        "badRequest": "Codex がリクエストを拒否しました。モデルや実行設定を確認してください。",
+    }
+    if isinstance(info, str):
+        if info in messages:
+            return messages[info]
+    if isinstance(info, dict):
+        for name in ("httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected",
+                     "responseTooManyFailedAttempts"):
+            if name in info:
+                details = info[name]
+                status = details.get("httpStatusCode") if isinstance(details, dict) else None
+                if status == 401:
+                    return messages["unauthorized"]
+                if status == 429:
+                    return "Codex が HTTP 429 を返しました。利用上限またはリクエスト頻度制限を確認してください。"
+                return "Codex とモデル提供サービスの通信に失敗しました。"
+    # 古い App Server は RPC エラーをメッセージだけで返す場合がある。
+    message = str(error.get("message", "")).lower()
+    for marker, category in (("usage limit", "usageLimitExceeded"), ("insufficient_quota", "usageLimitExceeded"),
+                             ("rate limit", "rateLimitExceeded"), ("unauthorized", "unauthorized"),
+                             ("invalid api key", "unauthorized")):
+        if marker in message:
+            return messages[category]
+    return None
+
+
 class Assistant:
     """1対1の DM に対応する Codex 子プロセスと一時スレッドを管理する."""
 
@@ -34,10 +87,12 @@ class Assistant:
         if not self.vault.is_dir():
             raise ValueError("OBSIDIAN_VAULT にディレクトリを指定してください")
         self.executable = executable
+        self.turn_options = turn_options(os.environ)
         self.reminders = reminders
         self.message_id = None
         self.process = None
         self.thread_id = None
+        self.thread_model = None
         self.request_id = 0
 
     async def _send(self, message):
@@ -53,7 +108,7 @@ class Assistant:
         while True:
             line = await self.process.stdout.readline()
             if not line:
-                raise RuntimeError("Codex app-server disconnected")
+                raise ConnectionError("Codex app-server disconnected")
             message = json.loads(line)
             if "method" not in message or "id" not in message:
                 return message
@@ -105,7 +160,11 @@ class Assistant:
             message = await self._receive()
             if message.get("id") == self.request_id:
                 if "error" in message:
-                    raise RequestRejected(f"Codex rejected {method}")
+                    error = message["error"]
+                    reason = error_reason(error.get("data")) or error_reason(error)
+                    if not reason:
+                        reason = f"Codex が {method} を拒否しました（RPC コード {error.get('code')}）。"
+                    raise RequestRejected(reason)
                 return message["result"]
             if early_events is not None and "method" in message:
                 early_events.append(message)
@@ -135,13 +194,24 @@ class Assistant:
             "cwd": str(self.vault), "sandbox": "workspace-write", "approvalPolicy": "never",
             "developerInstructions": instructions, "ephemeral": True,
         }
+        if "model" in self.turn_options:
+            params["model"] = self.turn_options["model"]
         if self.reminders is not None:
             params["dynamicTools"] = REMINDER_TOOLS
         result = await self._request("thread/start", params)
         thread = result["thread"]
         if not thread.get("ephemeral"):
             raise RuntimeError("Codex did not create an ephemeral thread")
+        self.thread_model = result["model"]
         self.thread_id = thread["id"]
+
+    async def _ensure_thread(self):
+        """会話やモデル照会に使うスレッドを準備し、起動済みなら再利用する。"""
+        if self.process is None or self.process.returncode is not None:
+            self.thread_id = None
+            await self._start()
+        if self.thread_id is None:
+            await self._start_thread()
 
     async def _turn(self, question):
         """現在のスレッドに発言を送り, このターンで完成した回答をまとめて返す.
@@ -149,30 +219,29 @@ class Assistant:
         必要に応じてプロセスとスレッドを作成する.
         途中経過のメッセージは除き, 回答を得られなかった場合は TurnFailed を送出する.
         """
-        if self.process is None or self.process.returncode is not None:
-            self.thread_id = None
-            await self._start()
-        if self.thread_id is None:
-            await self._start_thread()
+        await self._ensure_thread()
         events = deque()
         result = await self._request("turn/start", {
-            "threadId": self.thread_id, "input": [{"type": "text", "text": question}],
+            **self.turn_options, "threadId": self.thread_id, "input": [{"type": "text", "text": question}],
         }, events)
         turn_id = result["turn"]["id"]
         answers = []
+        reason = None
         while True:
             event = events.popleft() if events else await self._receive()
             params = event.get("params", {})
             if params.get("threadId") != self.thread_id:
                 continue
-            if event.get("method") == "item/completed" and params["turnId"] == turn_id:
+            if event.get("method") == "error" and params.get("turnId") == turn_id and not params.get("willRetry"):
+                reason = error_reason(params.get("error"))
+            elif event.get("method") == "item/completed" and params["turnId"] == turn_id:
                 item = params["item"]
                 if item["type"] == "agentMessage" and item.get("phase") != "commentary":
                     answers.append(item["text"])
             elif event.get("method") == "turn/completed" and params["turn"]["id"] == turn_id:
                 answer = "\n\n".join(answers).strip()
                 if params["turn"]["status"] != "completed" or not answer:
-                    raise TurnFailed("Codex did not complete the reply")
+                    raise TurnFailed(error_reason(params["turn"].get("error")) or reason or "Codex が回答を完了できませんでした。")
                 return answer
 
     async def _clear(self):
@@ -192,8 +261,8 @@ class Assistant:
         events = deque()
         try:
             await self._request("thread/compact/start", {"threadId": self.thread_id}, events)
-        except RequestRejected:
-            return "Codex が圧縮を受け付けませんでした。"
+        except RequestRejected as exc:
+            return str(exc)
 
         while True:
             event = events.popleft() if events else await self._receive()
@@ -201,18 +270,21 @@ class Assistant:
             if event.get("method") == "turn/completed" and params.get("threadId") == self.thread_id:
                 if params["turn"]["status"] == "completed":
                     return "会話の文脈を圧縮しました。このまま続きを話せます。"
-                return "会話の圧縮を完了できませんでした。"
+                return error_reason(params["turn"].get("error")) or "会話の圧縮を完了できませんでした。"
 
     async def reply(self, question, message_id=None, received_at=None):
         """DM の本文を受け取り, Discord に返信するテキストを返す.
 
-        単独の /clear と /compact は会話コマンドとして扱い, その他の本文は Codex に渡す.
+        単独の /model、/clear、/compact は会話コマンドとして扱い, その他の本文は Codex に渡す.
         リマインダーが有効な場合、「明日」などの基準として DM の受信日時を本文に添える。
         message_id はこの依頼の処理中だけ保持し、予約を元の DM と対応付ける。
         通信が途切れたり制限時間を超えたりした場合は接続を閉じる.
         """
         command = question.strip()
         try:
+            if command == "/model":
+                await asyncio.wait_for(self._ensure_thread(), timeout=30)
+                return f"現在の会話のモデル: {self.thread_model}"
             if command == "/clear":
                 return await asyncio.wait_for(self._clear(), timeout=30)
             if command == "/compact":

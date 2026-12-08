@@ -12,7 +12,7 @@ from pathlib import Path
 import aiohttp
 import discord
 
-from assistant_core import Assistant
+from assistant_core import Assistant, RequestRejected, TurnFailed
 from reminders import Reminders
 
 
@@ -78,7 +78,16 @@ async def main():
                 except sqlite3.Error:
                     logging.exception("Reminder command failed")
                     answer = "リマインダーの保存先にアクセスできませんでした。"
-                except (OSError, RuntimeError, ValueError, KeyError, asyncio.TimeoutError):
+                except (TurnFailed, RequestRejected) as exc:
+                    logging.warning("Codex request failed for message %d: %s", message.id, exc)
+                    answer = str(exc)
+                except asyncio.TimeoutError:
+                    logging.exception("Codex request timed out")
+                    answer = "Codex の応答待ちがタイムアウトしました。"
+                except ConnectionError:
+                    logging.exception("Codex connection lost")
+                    answer = "Codex App Server との接続が切れました。"
+                except (OSError, RuntimeError, ValueError, KeyError):
                     logging.exception("Codex request failed for message %d", message.id)
                     answer = "回答を取得できませんでした。ノートの変更状況はVaultで、リマインダーの登録状況は /reminders で確認できます。"
             for start in range(0, len(answer), 1900):

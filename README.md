@@ -33,6 +33,7 @@ flowchart TB
 
 各コマンドは単独の DM として送信する.
 
+- `/model` は現在の会話に設定されたモデル名を表示する. 最初の DM でも使用でき、照会のための推論は実行しない.
 - `/clear` は現在の会話を終了する.\
   次の DM から新しい会話が始まる.\
   Discord 上のメッセージや Vault のノートはそのまま残る.
@@ -79,7 +80,12 @@ cp -n config/codex_instructions.txt.example config/codex_instructions.txt
 | DISCORD_USER_ID | Vault への依頼を許可する本人の Discord ユーザー ID（開発者モードで対象ユーザーを右クリックして取得） |
 | OBSIDIAN_VAULT | Ubuntu 上にある既存 Vault の絶対パス（空白を含む場合は二重引用符で囲む） |
 | CODEX_BIN | 実行ユーザーが `command -v codex` で確認した実行ファイルの絶対パス |
+| CODEX_MODEL | 任意。利用可能なモデル ID |
+| CODEX_REASONING_EFFORT | 任意。指定モデルが対応する推論エフォート（例 `medium`） |
+| CODEX_FAST_MODE | 任意。`true` で高速処理、`false` で標準処理を指定する。対応状況はモデルによる |
 | REMINDER_TIMEZONE | リマインダーの日時を解釈・表示するタイムゾーン（省略時は `Asia/Tokyo`） |
+
+モデル・推論エフォート・高速処理は個別に指定できる。未設定または空欄の項目は Codex の設定を引き継ぐ。
 
 5. 旧ユーザーサービスから移行する場合は, Bot の二重起動を防ぐため, 旧サービスの実行ユーザーで `systemctl --user disable --now sostenitur.service` を実行する.
 6. Codex を認証した一般ユーザーで `/opt/sostenitur/scripts/setup.sh` を実行する.\
@@ -95,7 +101,7 @@ sudo journalctl -u "sostenitur@$(id -un).service" -f
 Bot は OS 起動時に自動起動し, ログアウト後も稼働する.\
 `.env` の変更後は `sudo systemctl restart "sostenitur@$(id -un).service"` で変更を反映する.\
 Bot は `DISCORD_USER_ID` で指定した利用者との1対1の DM にだけ応答する.\
-最初の通常の DM で `codex app-server` に一時スレッドを作り, 以後は新しい DM の本文と受信日時を同じスレッドに渡す.\
+最初の通常の DM または `/model` で `codex app-server` に一時スレッドを作り, 以後は新しい DM の本文と受信日時を同じスレッドに渡す.\
 Bot を再起動すると新しい会話が始まる.
 
 ## 稼働中のサービスの更新
