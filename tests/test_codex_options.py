@@ -31,15 +31,28 @@ class CodexTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_model_command(self):
         """設定の有無によらずサーバーが返したモデルを表示し、照会を繰り返してもターンを作らない。"""
-        for configured in ("", "alias"):
-            with self.subTest(configured=configured), patch.dict("os.environ", {"CODEX_MODEL": configured}):
+        unknown = "Codex の既定（詳細不明）"
+        cases = [
+            ("", "", "", None, None, unknown, unknown),
+            ("", "", "", "medium", "priority", "medium", "オン"),
+            ("alias", "high", "false", "low", "fast", "high", "オフ"),
+            ("alias", "", "true", "low", "default", "low", "オン"),
+        ]
+        for configured, effort, fast, server_effort, tier, shown_effort, shown_fast in cases:
+            with self.subTest(configured=configured), patch.dict("os.environ", {
+                "CODEX_MODEL": configured, "CODEX_REASONING_EFFORT": effort, "CODEX_FAST_MODE": fast,
+            }):
                 assistant = Assistant(".", "codex")
                 assistant.process = Mock(returncode=None)
                 assistant._request = AsyncMock(return_value={
-                    "thread": {"id": "th", "ephemeral": True}, "model": "resolved-model"})
+                    "thread": {"id": "th", "ephemeral": True}, "model": "resolved-model",
+                    "reasoningEffort": server_effort, "serviceTier": tier})
                 with patch("assistant_core.CODEX_INSTRUCTIONS_PATH", Path(__file__)):
                     for _ in range(2):
-                        self.assertEqual(await assistant.reply("/model"), "現在の会話のモデル: resolved-model")
+                        self.assertEqual((await assistant.reply("/model")).splitlines(), [
+                            "現在の会話のモデル: resolved-model", f"推論エフォート: {shown_effort}",
+                            f"ファストモード: {shown_fast}",
+                        ])
                 assistant._request.assert_awaited_once()
                 method, params = assistant._request.await_args.args
                 self.assertEqual(method, "thread/start")

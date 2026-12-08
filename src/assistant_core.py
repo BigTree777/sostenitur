@@ -14,7 +14,7 @@ from reminders import REMINDER_TOOLS
 CODEX_INSTRUCTIONS_PATH = Path(__file__).resolve().parents[1] / "config" / "codex_instructions.txt"
 COMMAND_HELP = """DM で使えるコマンド
 `/help` — この一覧を表示する
-`/model` — 現在の会話のモデルを確認する
+`/model` — モデル、推論エフォート、ファストモードを確認する
 `/clear` — 現在の会話を終了し、次のメッセージから新しく始める
 `/compact` — 会話の文脈を圧縮して続きを話す
 `/reminders` — 予約中のリマインダーを ID 付きで表示する
@@ -99,7 +99,7 @@ class Assistant:
         self.message_id = None
         self.process = None
         self.thread_id = None
-        self.thread_model = None
+        self.model_status = None
         self.request_id = 0
 
     async def _send(self, message):
@@ -209,7 +209,16 @@ class Assistant:
         thread = result["thread"]
         if not thread.get("ephemeral"):
             raise RuntimeError("Codex did not create an ephemeral thread")
-        self.thread_model = result["model"]
+        # 通常の DM で turn/start に渡す値が、スレッド開始時の設定に優先する。
+        effort = self.turn_options.get("effort") or result.get("reasoningEffort")
+        tier = self.turn_options.get("serviceTier") or result.get("serviceTier")
+        fast = {"fast": "オン", "priority": "オン", "default": "オフ", "standard": "オフ",
+                "flex": "オフ（flex）"}.get(tier, tier or "Codex の既定（詳細不明）")
+        self.model_status = (
+            f"現在の会話のモデル: {result['model']}\n"
+            f"推論エフォート: {effort or 'Codex の既定（詳細不明）'}\n"
+            f"ファストモード: {fast}"
+        )
         self.thread_id = thread["id"]
 
     async def _ensure_thread(self):
@@ -293,7 +302,7 @@ class Assistant:
         try:
             if command == "/model":
                 await asyncio.wait_for(self._ensure_thread(), timeout=30)
-                return f"現在の会話のモデル: {self.thread_model}"
+                return self.model_status
             if command == "/clear":
                 return await asyncio.wait_for(self._clear(), timeout=30)
             if command == "/compact":
